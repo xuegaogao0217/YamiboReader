@@ -6,6 +6,14 @@ from pathlib import Path
 
 APP_NAME = "YamiboReader"
 
+DEFAULT_UPDATE_URL = (
+    "https://api.github.com/repos/xuegaogao0217/YamiboReader/releases/latest"
+)
+LEGACY_UPDATE_URLS = {
+    "https://raw.githubusercontent.com/xuegaogao0217/YamiboReader/main/version.json",
+    "https://raw.githubusercontent.com/xuegaogao0217/YamiboReader/master/version.json",
+}
+
 DEFAULT_CONFIG = {
     "cookie": "",
     "username": "",
@@ -20,7 +28,7 @@ DEFAULT_CONFIG = {
     "novel_next_key": "Right",
     "manga_prev_key": "Control-Left",
     "manga_next_key": "Control-Right",
-    "update_url": "https://api.github.com/repos/xuegaogao0217/YamiboReader/releases/latest",
+    "update_url": DEFAULT_UPDATE_URL,
 }
 
 
@@ -55,6 +63,14 @@ class Config:
                 self.data.update(raw)
         except Exception:
             pass
+
+        # Upgrade older installs: replace the old raw version.json URL with
+        # the GitHub Releases API, so future releases need no manifest edits.
+        url = self.data.get("update_url")
+        if not url or url in LEGACY_UPDATE_URLS:
+            if url != DEFAULT_UPDATE_URL:
+                self.data["update_url"] = DEFAULT_UPDATE_URL
+                self.save()
 
     def get(self, key, default=None):
         return self.data.get(key, DEFAULT_CONFIG.get(key, default))
