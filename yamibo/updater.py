@@ -54,18 +54,38 @@ def fetch_manifest(url: str, timeout: int = 15):
     return data
 
 
-def download(url: str, timeout: int = 60):
+def download(url: str, timeout: int = 90, tries: int = 5):
     if not url.lower().startswith(("http://", "https://")):
         raise ValueError("下载地址必须是 http/https")
     fd, path = tempfile.mkstemp(prefix="yamibo-update-", suffix=".zip")
     os.close(fd)
-    with urllib.request.urlopen(url, timeout=timeout) as r, open(path, "wb") as f:
-        while True:
-            chunk = r.read(65536)
-            if not chunk:
-                break
-            f.write(chunk)
-    return path
+    last = None
+    for attempt in range(tries):
+        try:
+            have = os.path.getsize(path) if os.path.exists(path) else 0
+            headers = {"User-Agent": "YamiboReader/1.2"}
+            if have:
+                headers["Range"] = f"bytes={have}-"
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                if have and r.status == 206:
+                    mode = "ab"
+                else:
+                    have = 0
+                    mode = "wb"
+                with open(path, mode) as f:
+                    while True:
+                        chunk = r.read(65536)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+            if zipfile.is_zipfile(path):
+                return path
+            last = ValueError("下载文件不完整（zip 校验失败）")
+        except Exception as e:  # noqa: BLE001
+            last = e
+        time.sleep(2)
+    raise last or ValueError("下载失败")
 
 
 def _find_root(tmp: Path):
