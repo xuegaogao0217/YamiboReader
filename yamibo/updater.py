@@ -1,6 +1,7 @@
 """In-app updater: check manifest, download zip, replace on exit."""
 
 import json
+import re
 import os
 import subprocess
 import sys
@@ -12,6 +13,7 @@ from pathlib import Path
 
 DETACHED_PROCESS = 0x00000008
 CREATE_NEW_PROCESS_GROUP = 0x00000200
+CREATE_NO_WINDOW = 0x08000000
 
 
 def _log(msg: str):
@@ -26,12 +28,11 @@ def _log(msg: str):
 
 
 def parse_version(text: str):
+    core = str(text).strip().lstrip("vV").split("-")[0].split("+")[0]
     parts = []
-    for p in str(text).strip().lstrip("vV").split("."):
-        try:
-            parts.append(int(p))
-        except ValueError:
-            parts.append(0)
+    for p in core.split("."):
+        m = re.match(r"\d+", p)
+        parts.append(int(m.group(0)) if m else 0)
     return tuple(parts)
 
 
@@ -156,13 +157,8 @@ def apply_update(zip_path: str, app_dir: str = None, wait_seconds: int = 4):
     script = f"""@echo off
 setlocal
 echo [%date% %time%] update script start >> "{log}"
-:wait
-tasklist /FI "IMAGENAME eq YamiboReader.exe" 2>nul | find /I "YamiboReader.exe" >nul
-if not errorlevel 1 (
-  ping 127.0.0.1 -n 2 >nul
-  goto wait
-)
-echo [%date% %time%] app exited, copying >> "{log}"
+ping 127.0.0.1 -n 4 >nul
+echo [%date% %time%] copying >> "{log}"
 robocopy "{root}" "{app_dir}" /E /R:2 /W:2 >> "{log}" 2>&1
 echo [%date% %time%] robocopy exit %errorlevel% >> "{log}"
 start "" /D "{app_dir}" "{exe}"
@@ -174,7 +170,8 @@ del "%~f0"
     _log(f"bat={bat} root={root} app_dir={app_dir}")
     subprocess.Popen(
         ["cmd", "/c", str(bat)],
-        creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+        creationflags=(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+                       | CREATE_NO_WINDOW),
         close_fds=True,
     )
     _log("launcher started")
