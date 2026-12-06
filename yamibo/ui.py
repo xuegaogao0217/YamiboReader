@@ -1,6 +1,7 @@
 """Tkinter UI for Yamibo Reader (browse / download / library / reader)."""
 
 import io
+import os
 import queue
 import shutil
 import sys
@@ -2101,11 +2102,14 @@ class App(tk.Tk):
                 updater.check_zip(path)
                 self.update_status.set("准备替换并重启...")
                 updater.apply_update(path)
-                messagebox.showinfo(
-                    APP_TITLE, "更新包已下载，软件将退出并自动替换重启。")
-                self.destroy()
+                self.cfg.save()
+                os._exit(0)
             except Exception as e:  # noqa: BLE001
-                messagebox.showerror(APP_TITLE, f"更新失败：{e}")
+                updater._log(f"update failed: {type(e).__name__}: {e}")
+                messagebox.showerror(
+                    APP_TITLE,
+                    f"更新失败：{e}\n\n更新包：{path}\n"
+                    "可手动解压覆盖，或查看 %APPDATA%\\YamiboReader\\update-log.txt")
 
         self.submit(work, on_ok=ok, on_err=self._on_net_err)
 

@@ -14,6 +14,17 @@ DETACHED_PROCESS = 0x00000008
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 
 
+def _log(msg: str):
+    try:
+        base = os.environ.get("APPDATA") or tempfile.gettempdir()
+        d = Path(base) / "YamiboReader"
+        d.mkdir(parents=True, exist_ok=True)
+        with open(d / "update-log.txt", "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}\n")
+    except Exception:
+        pass
+
+
 def parse_version(text: str):
     parts = []
     for p in str(text).strip().lstrip("vV").split("."):
@@ -132,30 +143,39 @@ def apply_update(zip_path: str, app_dir: str = None, wait_seconds: int = 4):
                       if getattr(sys, "frozen", False)
                       else Path(__file__).resolve().parent.parent)
     tmp = Path(tempfile.mkdtemp(prefix="yamibo-update-"))
+    _log(f"extract {zip_path} -> {tmp}")
     with zipfile.ZipFile(zip_path) as z:
         z.extractall(tmp)
     root = _find_root(tmp)
     if root is None:
+        _log("ERROR: no YamiboReader.exe in update")
         raise ValueError("更新包里找不到 YamiboReader.exe")
     exe = Path(app_dir) / "YamiboReader.exe"
     bat = Path(tempfile.gettempdir()) / "yamibo-update.bat"
+    log = Path(tempfile.gettempdir()) / "yamibo-update.log"
     script = f"""@echo off
 setlocal
+echo [%date% %time%] update script start >> "{log}"
 :wait
 tasklist /FI "IMAGENAME eq YamiboReader.exe" 2>nul | find /I "YamiboReader.exe" >nul
 if not errorlevel 1 (
   ping 127.0.0.1 -n 2 >nul
   goto wait
 )
-robocopy "{root}" "{app_dir}" /E /COPYALL /R:1 /W:1 >nul
-start "" "{exe}"
+echo [%date% %time%] app exited, copying >> "{log}"
+robocopy "{root}" "{app_dir}" /E /R:2 /W:2 >> "{log}" 2>&1
+echo [%date% %time%] robocopy exit %errorlevel% >> "{log}"
+start "" /D "{app_dir}" "{exe}"
+echo [%date% %time%] started app >> "{log}"
 rmdir /s /q "{root}"
 del "%~f0"
 """
     bat.write_text(script, encoding="mbcs")
+    _log(f"bat={bat} root={root} app_dir={app_dir}")
     subprocess.Popen(
         ["cmd", "/c", str(bat)],
         creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
         close_fds=True,
     )
+    _log("launcher started")
     return str(bat)
