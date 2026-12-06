@@ -54,12 +54,13 @@ def fetch_manifest(url: str, timeout: int = 15):
     return data
 
 
-def download(url: str, timeout: int = 90, tries: int = 5):
+def download(url: str, timeout: int = 90, tries: int = 5, progress=None):
     if not url.lower().startswith(("http://", "https://")):
         raise ValueError("下载地址必须是 http/https")
     fd, path = tempfile.mkstemp(prefix="yamibo-update-", suffix=".zip")
     os.close(fd)
     last = None
+    total = 0
     for attempt in range(tries):
         try:
             have = os.path.getsize(path) if os.path.exists(path) else 0
@@ -70,15 +71,32 @@ def download(url: str, timeout: int = 90, tries: int = 5):
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 if have and r.status == 206:
                     mode = "ab"
+                    cr = r.headers.get("Content-Range") or ""
+                    if "/" in cr:
+                        try:
+                            total = int(cr.rsplit("/", 1)[1])
+                        except ValueError:
+                            pass
                 else:
                     have = 0
                     mode = "wb"
+                    try:
+                        total = int(r.headers.get("Content-Length") or 0)
+                    except ValueError:
+                        total = 0
+                last_report = have
                 with open(path, mode) as f:
                     while True:
                         chunk = r.read(65536)
                         if not chunk:
                             break
                         f.write(chunk)
+                        have += len(chunk)
+                        if progress and have - last_report >= 262144:
+                            progress(have, total)
+                            last_report = have
+                if progress:
+                    progress(have, total)
             if zipfile.is_zipfile(path):
                 return path
             last = ValueError("下载文件不完整（zip 校验失败）")

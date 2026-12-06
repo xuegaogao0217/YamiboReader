@@ -1693,11 +1693,23 @@ class App(tk.Tk):
         self.update_status = tk.StringVar(value="")
         tk.Label(upd_btns, textvariable=self.update_status, bg="#f3f4f6",
                  fg="#6b7280").pack(side="left", padx=10)
+
+        self.update_progress = ttk.Progressbar(root, mode="determinate",
+                                               maximum=100)
+        self.update_percent = tk.StringVar(value="")
         tk.Label(root, text="GitHub：填 https://api.github.com/repos/用户名/仓库/releases/latest "
                             "（发 Release 即自动发现，不用改 version）；"
                             "其他托管：填 version.json 地址。",
                  bg="#f3f4f6", fg="#9ca3af", wraplength=1100,
                  justify="left").pack(anchor="w", padx=10)
+
+    def _set_download_progress(self, done, total):
+        if total:
+            pct = max(0, min(100, done * 100.0 / total))
+            self.update_progress.configure(value=pct)
+            self.update_status.set(f"下载中 {pct:.0f}%（{done / 1048576:.1f}/{total / 1048576:.1f} MB）")
+        else:
+            self.update_status.set(f"下载中 {done / 1048576:.1f} MB")
 
     def check_update(self):
         url = self.update_entry.get().strip()
@@ -1735,11 +1747,19 @@ class App(tk.Tk):
                 f"下载并安装 {manifest['version']}？\n软件会退出并自动替换、重启。"):
             return
         self.update_status.set("下载更新包...")
+        self.update_progress.configure(value=0)
+        self.update_progress.pack(fill="x", padx=10, pady=(0, 2))
+        self.update_btn.configure(state="disabled")
+
+        def on_progress(done, total):
+            self.post(lambda: self._set_download_progress(done, total))
 
         def work():
-            return updater.download(manifest["url"])
+            return updater.download(manifest["url"], progress=on_progress)
 
         def ok(path):
+            self.update_progress.configure(value=100)
+            self.update_status.set("下载完成，准备替换...")
             try:
                 updater.check_zip(path)
                 self.update_status.set("准备替换并重启...")
