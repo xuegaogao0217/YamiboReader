@@ -19,7 +19,7 @@ from .library import LocalSource, OnlineSource, scan_library
 from .net import Client
 
 APP_TITLE = "百合会漫画阅读器"
-APP_VERSION = "1.2.27-test"
+APP_VERSION = "1.2.27"
 FONT = ("Microsoft YaHei UI", 10)
 
 
