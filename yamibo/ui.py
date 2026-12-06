@@ -19,7 +19,7 @@ from .library import LocalSource, OnlineSource, scan_library
 from .net import Client
 
 APP_TITLE = "百合会漫画阅读器"
-APP_VERSION = "1.2.27"
+APP_VERSION = "1.2.28"
 FONT = ("Microsoft YaHei UI", 10)
 
 
@@ -1553,7 +1553,25 @@ class App(tk.Tk):
 
     # ---------- settings tab ----------
     def _build_settings(self):
-        root = self.tab_settings
+        outer = tk.Frame(self.tab_settings, bg="#f3f4f6")
+        outer.pack(fill="both", expand=True)
+        canvas = tk.Canvas(outer, bg="#f3f4f6", highlightthickness=0)
+        sb = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        root = tk.Frame(canvas, bg="#f3f4f6")
+        win = canvas.create_window((0, 0), window=root, anchor="nw")
+        root.bind("<Configure>",
+                  lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>",
+                    lambda e: canvas.itemconfigure(win, width=e.width))
+
+        def _wheel(event):
+            canvas.yview_scroll(int(-event.delta / 120), "units")
+
+        canvas.bind("<MouseWheel>", _wheel)
+        root.bind("<MouseWheel>", _wheel)
         pad = {"padx": 10, "pady": 6}
         tk.Label(root, text="百合会 Cookie（必须，登录后从浏览器复制）", bg="#f3f4f6",
                  font=("Microsoft YaHei UI", 10, "bold")).pack(anchor="w", **pad)
@@ -1660,22 +1678,26 @@ class App(tk.Tk):
 
         upd_row = tk.Frame(root, bg="#f3f4f6")
         upd_row.pack(fill="x", padx=10, pady=6)
-        tk.Label(upd_row, text="更新地址（version.json）：", bg="#f3f4f6").pack(side="left")
-        self.update_entry = ttk.Entry(upd_row, width=52)
+        tk.Label(upd_row, text="更新地址（GitHub API 或 version.json）：", bg="#f3f4f6").pack(side="left")
+        self.update_entry = ttk.Entry(upd_row)
         self.update_entry.insert(0, self.cfg.get("update_url") or "")
-        self.update_entry.pack(side="left", padx=4)
-        ttk.Button(upd_row, text="检查更新",
-                   command=self.check_update).pack(side="left", padx=4)
-        self.update_btn = ttk.Button(upd_row, text="立即更新",
+        self.update_entry.pack(side="left", padx=4, fill="x", expand=True)
+
+        upd_btns = tk.Frame(root, bg="#f3f4f6")
+        upd_btns.pack(fill="x", padx=10, pady=(0, 4))
+        ttk.Button(upd_btns, text="检查更新",
+                   command=self.check_update).pack(side="left")
+        self.update_btn = ttk.Button(upd_btns, text="立即更新",
                                      command=self.do_update, state="disabled")
-        self.update_btn.pack(side="left", padx=4)
+        self.update_btn.pack(side="left", padx=6)
         self.update_status = tk.StringVar(value="")
-        tk.Label(root, textvariable=self.update_status, bg="#f3f4f6",
-                 fg="#6b7280").pack(anchor="w", padx=10)
-        tk.Label(root, text="version.json 格式：{\"version\":\"1.2.27\","
-                            "\"url\":\"https://.../YamiboReader-v1.2.27-win64.zip\","
-                            "\"notes\":\"更新内容\"}",
-                 bg="#f3f4f6", fg="#9ca3af").pack(anchor="w", padx=10)
+        tk.Label(upd_btns, textvariable=self.update_status, bg="#f3f4f6",
+                 fg="#6b7280").pack(side="left", padx=10)
+        tk.Label(root, text="GitHub：填 https://api.github.com/repos/用户名/仓库/releases/latest "
+                            "（发 Release 即自动发现，不用改 version）；"
+                            "其他托管：填 version.json 地址。",
+                 bg="#f3f4f6", fg="#9ca3af", wraplength=1100,
+                 justify="left").pack(anchor="w", padx=10)
 
     def check_update(self):
         url = self.update_entry.get().strip()

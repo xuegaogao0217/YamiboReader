@@ -20,7 +20,7 @@ DEFAULT_CONFIG = {
     "novel_next_key": "Right",
     "manga_prev_key": "Control-Left",
     "manga_next_key": "Control-Right",
-    "update_url": "",
+    "update_url": "https://api.github.com/repos/xuegaogao0217/YamiboReader/releases/latest",
 }
 
 

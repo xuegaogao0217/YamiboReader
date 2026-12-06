@@ -3,7 +3,7 @@
 Windows 桌面漫画阅读器：把百合会论坛、MangaDex、Komiic、漫画柜、拷贝漫画放在同一个软件里，
 支持搜索、板块浏览、在线观看、下载、书架、小说阅读和论坛板块浏览。
 
-> 当前版本：v1.2.27（含软件内更新）
+> 当前版本：v1.2.28（含软件内更新）
 
 ## 功能
 
@@ -84,10 +84,22 @@ pyinstaller --clean --noconfirm --onedir --windowed --name YamiboReader `
 - 拷贝漫画章节可能被 `code 210` 拦截，可点设置里的“重置拷贝漫画指纹”；
 - 目录依赖帖子标题/标签格式，标题不规范的系列可能缺章。
 
+## 参考项目 / 致谢
+
+- [misaka10843/yamibo-downloader](https://github.com/misaka10843/yamibo-downloader)
+  —— 百合会论坛下载逻辑参考（GPL-3.0）
+- [venera-app/venera-configs](https://github.com/venera-app/venera-configs)
+  —— Komiic、漫画柜、拷贝漫画源的 JS 适配参考
+- [venera-app/venera](https://github.com/venera-app/venera)
+  —— 多源漫画阅读器架构参考
+- [MangaDex API](https://api.mangadex.org/docs/)
+  —— MangaDex 搜索/章节/图片接口
+
+感谢百合会论坛、各汉化组与所有原作者。
+
 ## 许可
 
-本项目按 **GPL-3.0** 发布。部分下载逻辑参考
-[misaka10843/yamibo-downloader](https://github.com/misaka10843/yamibo-downloader)。
+本项目按 **GPL-3.0** 发布。
 
 ## 免责声明
 

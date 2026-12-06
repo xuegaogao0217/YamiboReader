@@ -33,6 +33,22 @@ def fetch_manifest(url: str, timeout: int = 15):
         raise ValueError("更新地址必须是 http/https")
     with urllib.request.urlopen(url, timeout=timeout) as r:
         data = json.loads(r.read().decode("utf-8"))
+
+    # GitHub Releases API: https://api.github.com/repos/<owner>/<repo>/releases/latest
+    if "api.github.com/repos/" in url and "/releases/latest" in url:
+        if not isinstance(data, dict) or not data.get("tag_name"):
+            raise ValueError("GitHub Release 数据不正确")
+        assets = data.get("assets") or []
+        zips = [a for a in assets if str(a.get("name", "")).endswith(".zip")]
+        if not zips:
+            raise ValueError("这个 Release 没有上传 zip 附件")
+        pick = next((a for a in zips if "-local" in a.get("name", "")), zips[0])
+        return {
+            "version": str(data["tag_name"]).lstrip("vV"),
+            "url": pick.get("browser_download_url"),
+            "notes": data.get("body") or "",
+        }
+
     if not isinstance(data, dict) or not data.get("version") or not data.get("url"):
         raise ValueError("version.json 格式不正确")
     return data
