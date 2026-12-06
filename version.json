@@ -1,5 +1,5 @@
 {
-  "version": "1.2.31",
-  "url": "https://github.com/xuegaogao0217/YamiboReader/releases/download/v1.2.31/YamiboReader-v1.2.31-win64-local.zip",
-  "notes": "预加载1-10页、其他源章节下载、下载管理/失败页重试、书库递归扫描与批量删除"
+  "version": "1.2.32",
+  "url": "https://github.com/xuegaogao0217/YamiboReader/releases/download/v1.2.32/YamiboReader-v1.2.32-win64-local.zip",
+  "notes": "修复自动更新替换：隐藏窗口、固定3秒等待、下载完立即退出"
 }
