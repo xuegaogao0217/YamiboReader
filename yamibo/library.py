@@ -20,31 +20,58 @@ def images_in_dir(path: Path):
     )
 
 
-def scan_library(root: Path):
-    """Return books: [{name, path, chapters: [{name, path, kind}]}]."""
+def scan_library(root: Path, max_depth: int = 4):
+    """Return books: [{name, path, chapters: [{name, path, kind}]}].
+
+    Supports flat and grouped (<source>/<book>/<chapter>) layouts.
+    If a chapter folder and a same-named .cbz both exist, the .cbz wins.
+    """
     books = []
     if not root or not root.is_dir():
         return books
+
+    def visit(path: Path, depth: int):
+        if depth > max_depth:
+            return
+        chapter_map = {}
+        if images_in_dir(path):
+            chapter_map[path.name] = {"name": path.name, "path": path,
+                                      "kind": "dir"}
+        for sub in sorted(path.iterdir(), key=lambda p: natural_key(p.name)):
+            if sub.is_dir():
+                if images_in_dir(sub):
+                    chapter_map[sub.name] = {"name": sub.name, "path": sub,
+                                             "kind": "dir"}
+            elif sub.suffix.lower() == ".cbz":
+                chapter_map[sub.stem] = {"name": sub.stem, "path": sub,
+                                         "kind": "cbz"}
+        if chapter_map:
+            chapters = sorted(chapter_map.values(),
+                              key=lambda c: natural_key(c["name"]))
+            books.append({"name": path.name, "path": path,
+                          "chapters": chapters})
+            return
+        for sub in sorted(path.iterdir(), key=lambda p: natural_key(p.name)):
+            if sub.is_dir():
+                visit(sub, depth + 1)
+
     for entry in sorted(root.iterdir(), key=lambda p: natural_key(p.name)):
         if entry.is_dir():
-            direct = images_in_dir(entry)
-            chapters = []
-            if direct:
-                chapters.append({"name": entry.name, "path": entry, "kind": "dir"})
-            for sub in sorted(entry.iterdir(), key=lambda p: natural_key(p.name)):
-                if sub.is_dir() and images_in_dir(sub):
-                    chapters.append({"name": sub.name, "path": sub, "kind": "dir"})
-                elif sub.is_file() and sub.suffix.lower() == ".cbz":
-                    chapters.append({"name": sub.stem, "path": sub, "kind": "cbz"})
-            if chapters:
-                books.append({"name": entry.name, "path": entry, "chapters": chapters})
+            visit(entry, 0)
         elif entry.is_file() and entry.suffix.lower() == ".cbz":
             books.append({
                 "name": entry.stem,
                 "path": entry,
                 "chapters": [{"name": entry.stem, "path": entry, "kind": "cbz"}],
             })
-    return books
+
+    dedup = {}
+    for book in books:
+        key = (str(book["path"].parent).lower(), book["name"])
+        old = dedup.get(key)
+        if old is None or str(book["path"]).lower().endswith(".cbz"):
+            dedup[key] = book
+    return sorted(dedup.values(), key=lambda b: natural_key(b["name"]))
 
 
 class LocalSource:

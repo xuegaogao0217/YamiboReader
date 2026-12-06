@@ -28,6 +28,7 @@ DEFAULT_CONFIG = {
     "novel_next_key": "Right",
     "manga_prev_key": "Control-Left",
     "manga_next_key": "Control-Right",
+    "prefetch_pages": 10,
     "update_url": DEFAULT_UPDATE_URL,
 }
 

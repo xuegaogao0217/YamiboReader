@@ -2,6 +2,7 @@
 
 import io
 import queue
+import shutil
 import sys
 import threading
 import time
@@ -14,12 +15,12 @@ from PIL import Image, ImageOps, ImageTk
 from . import api, bookshelf, history, komiic, mangadex, manhuagui, updater
 from .copy_manga import CopyMangaSource
 from .config import Config, load_progress, save_progress
-from .downloader import download_single, safe_name
+from .downloader import download_images, download_single, pack_cbz, safe_name
 from .library import LocalSource, OnlineSource, scan_library
 from .net import Client
 
 APP_TITLE = "百合会漫画阅读器"
-APP_VERSION = "1.2.30"
+APP_VERSION = "1.2.31"
 FONT = ("Microsoft YaHei UI", 10)
 
 
@@ -29,6 +30,7 @@ class App(tk.Tk):
         self.cfg = cfg
         self.client = self._make_client()
         self._result_covers = {}
+        self.downloads = None
         self.mdx_client = mangadex.MdxClient(Client(proxy=cfg.get("proxy"), timeout=30))
         self.copy_src = CopyMangaSource(proxy=cfg.get("proxy") or "")
         self.komiic_src = komiic.KomiicSource(proxy=cfg.get("proxy") or "")
@@ -282,6 +284,8 @@ class App(tk.Tk):
         ttk.Button(actions, text="在线观看", command=self.online_selected).pack(side="left")
         ttk.Button(actions, text="下载选中", command=self.download_selected).pack(side="left", padx=6)
         ttk.Button(actions, text="全部下载", command=self.download_all).pack(side="left")
+        ttk.Button(actions, text="下载管理",
+                   command=self.show_downloads).pack(side="left", padx=6)
         ttk.Button(actions, text="清空结果", command=self.clear_results).pack(side="left", padx=6)
         ttk.Label(actions, text="系列名（下载时用）：", background="#f3f4f6").pack(side="left", padx=(18, 0))
         self.series_entry = ttk.Entry(actions, width=22)
@@ -396,6 +400,8 @@ class App(tk.Tk):
         menu.add_command(label="打开",
                          command=lambda: self._open_result(tid, title))
         if self.source_var.get() != "百合会":
+            menu.add_command(label="下载章节...",
+                             command=lambda: self.download_other_chapters(tid, title))
             menu.add_command(label="加入书架",
                              command=lambda: self._add_shelf(tid, title))
         menu.add_command(label="复制 ID",
@@ -821,6 +827,157 @@ class App(tk.Tk):
 
         self.submit(work, on_ok=ok, on_err=self._on_net_err)
 
+    def download_other_chapters(self, tid, title):
+        name = self.source_var.get()
+        if name == "百合会":
+            return
+        self.status.set(f"加载 {name} 章节...")
+
+        def work():
+            if name.startswith("MangaDex"):
+                return mangadex.chapters(self.mdx_client, tid)
+            return self._other_src(name).chapters(tid)
+
+        def ok(chapters):
+            if not chapters:
+                messagebox.showwarning(APP_TITLE, "这个条目没有可用章节")
+                return
+
+            def on_pick(ch):
+                if name.startswith("MangaDex"):
+                    self.open_mdx_chapter(title, ch, manga_id=tid)
+                else:
+                    self.open_other_chapter(
+                        name, title, ch["label"], ch["id"], manga_id=tid)
+
+            ChapterPicker(
+                self, title, chapters, on_pick=on_pick, multi=True,
+                on_multi=lambda picked: self._download_other(name, title, picked))
+
+        self.submit(work, on_ok=ok, on_err=self._on_net_err)
+
+    def _download_other(self, name, title, chapters):
+        if not chapters:
+            return
+        if not messagebox.askyesno(
+                APP_TITLE, f"下载 {name}《{title}》的 {len(chapters)} 个章节？"):
+            return
+        root = (Path(self.cfg.get("download_dir")) / safe_name(name)
+                / safe_name(title))
+        pack = bool(self.cfg.get("pack_cbz"))
+        keep = bool(self.cfg.get("keep_images"))
+        self.status.set(f"下载 {len(chapters)} 个章节...")
+        self.show_downloads()
+        task = self.downloads.add(
+            f"{name} · {title}（{len(chapters)}章）", len(chapters))
+
+        def work():
+            src = None if name.startswith("MangaDex") else self._other_src(name)
+            results = []
+            failures = []
+            for idx, ch in enumerate(chapters, 1):
+                if task["stop"].is_set():
+                    raise RuntimeError("已取消")
+                label = ch.get("label") or f"章节{idx}"
+                self.post(lambda i=idx, l=label: self.status.set(
+                    f"下载 {i}/{len(chapters)}：{l}"))
+                self.downloads.update(
+                    task["id"], idx - 1, len(chapters),
+                    f"下载 {idx}/{len(chapters)}：{label}")
+                if name.startswith("MangaDex"):
+                    urls = mangadex.pages(self.mdx_client, ch["id"])
+                    referer = None
+                else:
+                    res = src.pages(ch["id"])
+                    if isinstance(res, tuple):
+                        urls, referer = res
+                    else:
+                        urls, referer = res, None
+                dest = root / safe_name(label)
+
+                def progress(done, total, msg, l=label):
+                    self.post(lambda: self.status.set(f"{l}：{msg}"))
+                    self.downloads.update(
+                        task["id"], done, total, f"{l}：{msg}")
+
+                client = src.client if src is not None else self.mdx_client
+                ok, failed = download_images(
+                    client, urls, dest, 0.1, 0.3, progress,
+                    stop_flag=task["stop"].is_set, referer=referer)
+                if not ok:
+                    raise RuntimeError("已取消")
+                for page, url, _name in failed:
+                    failures.append((label, str(dest), page, url, referer, client))
+                cbz = None
+                if ok and pack:
+                    cbz = root / (safe_name(label) + ".cbz")
+                    pack_cbz(dest, cbz)
+                    if not keep:
+                        for f in dest.iterdir():
+                            f.unlink()
+                        dest.rmdir()
+                results.append((label, len(urls), len(failed), cbz or dest))
+                self.downloads.update(
+                    task["id"], idx, len(chapters),
+                    f"完成 {idx}/{len(chapters)}")
+            return results, failures
+
+        def ok(payload):
+            results, failures = payload
+            self.downloads.finish(task["id"], "完成")
+            self.status.set("章节下载完成")
+            for label, total, failed, path in results:
+                self.log(f"下载：{label}（{total - failed}/{total}）-> {path}")
+            self.refresh_library()
+            if failures:
+                self.downloads.set_failed(
+                    task["id"], failures,
+                    retry=lambda: self._retry_other_failed(
+                        task["id"], name, failures))
+                pages = "、".join(f"{x[0]} 第{x[2]}页" for x in failures[:20])
+                messagebox.showwarning(
+                    APP_TITLE,
+                    f"有 {len(failures)} 页失败：\n{pages}\n\n"
+                    "可在「下载管理」选中任务后点「重试失败页」。")
+            else:
+                messagebox.showinfo(APP_TITLE, f"完成：{len(results)} 个章节")
+
+        def err(e):
+            cancelled = "取消" in str(e)
+            self.downloads.finish(task["id"], "已取消" if cancelled else "失败")
+            if not cancelled:
+                messagebox.showerror(APP_TITLE, f"下载失败：{e}")
+
+        self.submit(work, on_ok=ok, on_err=err)
+
+    def _retry_other_failed(self, tid, name, failures):
+        def work():
+            remaining = []
+            for label, dest, page, url, referer, client in failures:
+                try:
+                    data = (client.get_bytes(url, referer=referer)
+                            if referer else client.get_bytes(url))
+                    if data and len(data) > 256:
+                        Path(dest).mkdir(parents=True, exist_ok=True)
+                        (Path(dest) / f"{page:04d}.jpg").write_bytes(data)
+                    else:
+                        remaining.append((label, dest, page, url, referer, client))
+                except Exception:
+                    remaining.append((label, dest, page, url, referer, client))
+            return remaining
+
+        def ok(remaining):
+            if remaining:
+                self.downloads.set_failed(
+                    tid, remaining,
+                    retry=lambda: self._retry_other_failed(tid, name, remaining))
+                messagebox.showwarning(APP_TITLE, f"仍有 {len(remaining)} 页失败")
+            else:
+                self.downloads.finish(tid, "重试完成")
+                messagebox.showinfo(APP_TITLE, "失败页已全部重试成功")
+
+        self.submit(work, on_ok=ok, on_err=self._on_net_err)
+
     def open_other(self, name, manga_id, title):
         src = self._other_src(name)
         self.status.set(f"加载 {name} 章节...")
@@ -959,6 +1116,13 @@ class App(tk.Tk):
         menu.add_command(label="复制帖子 ID",
                          command=lambda: (self.clipboard_clear(), self.clipboard_append(str(tid))))
         menu.tk_popup(event.x_root, event.y_root)
+
+    def show_downloads(self):
+        if (not getattr(self, "downloads", None)
+                or not self.downloads.winfo_exists()):
+            self.downloads = DownloadManager(self)
+        self.downloads.deiconify()
+        self.downloads.lift()
 
     def _open_result(self, tid, title):
         name = self.source_var.get()
@@ -1416,23 +1580,90 @@ class App(tk.Tk):
         rate = (float(self.cfg.get("rate_min")), float(self.cfg.get("rate_max")))
         pack = bool(self.cfg.get("pack_cbz"))
         keep = bool(self.cfg.get("keep_images"))
-        series = self.series_entry.get().strip() or title
         self.status.set(f"下载中：{title}")
+        self.show_downloads()
+        task = self.downloads.add(f"百合会 · {title}", 1)
 
         def progress(i, total, msg):
             self.post(lambda: self.status.set(f"{title}：{msg}"))
+            self.downloads.update(task["id"], i, total, f"{title}：{msg}")
 
         def work():
-            return download_single(self.client, tid, root, pack, keep, rate, progress)
+            return download_single(self.client, tid, root, pack, keep, rate,
+                                   progress, stop_flag=task["stop"].is_set)
 
         def ok(res):
+            if res.get("cancelled"):
+                self.downloads.finish(task["id"], "已取消")
+                self.status.set("已取消")
+                return
+            self.downloads.finish(task["id"], "完成")
             self.log(f"完成：{res['subject']} -> {res['cbz'] or res['folder']}")
             self.status.set("下载完成")
             if res.get("failed"):
-                self.log(f"有 {len(res['failed'])} 张图片失败，可重新下载。")
+                failures = [
+                    (res["subject"], str(res["folder"]), page, url,
+                     api.BASE + "/", self.client)
+                    for page, url, _name in res["failed"]
+                ]
+                cbz_path = root / (safe_name(res["subject"]) + ".cbz")
+                self.downloads.set_failed(
+                    task["id"], failures,
+                    retry=lambda: self._retry_yamibo_failed(
+                        task["id"], res["subject"], res["folder"],
+                        cbz_path, failures))
+                pages = "、".join(str(x[2]) for x in failures[:20])
+                self.log(f"失败页：{pages}")
+                messagebox.showwarning(
+                    APP_TITLE,
+                    f"失败页：{pages}\n\n可在「下载管理」选中任务后点「重试失败页」。")
             self.refresh_library()
 
-        self.submit(work, on_ok=ok, on_err=lambda e: messagebox.showerror(APP_TITLE, f"下载失败：{e}"))
+        def err(e):
+            self.downloads.finish(task["id"], "失败")
+            messagebox.showerror(APP_TITLE, f"下载失败：{e}")
+
+        self.submit(work, on_ok=ok, on_err=err)
+
+    def _retry_yamibo_failed(self, tid, subject, folder, cbz_path, failures):
+        pack = bool(self.cfg.get("pack_cbz"))
+        keep = bool(self.cfg.get("keep_images"))
+
+        def work():
+            remaining = []
+            for label, dest, page, url, referer, client in failures:
+                try:
+                    data = client.get_bytes(url, referer=referer)
+                    if data and len(data) > 256:
+                        Path(dest).mkdir(parents=True, exist_ok=True)
+                        (Path(dest) / f"{page:04d}.jpg").write_bytes(data)
+                    else:
+                        remaining.append((label, dest, page, url, referer, client))
+                except Exception:
+                    remaining.append((label, dest, page, url, referer, client))
+            return remaining
+
+        def ok(remaining):
+            if remaining:
+                self.downloads.set_failed(
+                    tid, remaining,
+                    retry=lambda: self._retry_yamibo_failed(
+                        tid, subject, folder, cbz_path, remaining))
+                messagebox.showwarning(APP_TITLE, f"仍有 {len(remaining)} 页失败")
+                return
+            if pack:
+                try:
+                    pack_cbz(Path(folder), Path(cbz_path))
+                except Exception as e:  # noqa: BLE001
+                    messagebox.showerror(APP_TITLE, f"打包 CBZ 失败：{e}")
+                    return
+                if not keep:
+                    shutil.rmtree(folder, ignore_errors=True)
+            self.downloads.finish(tid, "重试完成")
+            self.refresh_library()
+            messagebox.showinfo(APP_TITLE, "失败页已全部重试成功")
+
+        self.submit(work, on_ok=ok, on_err=self._on_net_err)
 
     def download_selected(self):
         rows = self._selected_rows()
@@ -1452,6 +1683,8 @@ class App(tk.Tk):
         ttk.Button(bar, text="刷新", command=self.refresh_library).pack(side="left")
         ttk.Button(bar, text="阅读", command=self.read_selected).pack(side="left", padx=6)
         ttk.Button(bar, text="打开目录", command=self.open_library_dir).pack(side="left")
+        ttk.Button(bar, text="删除选中",
+                   command=self._delete_selected_library).pack(side="left", padx=6)
         ttk.Label(bar, text="双击书或章节开始阅读", foreground="#6b7280").pack(side="left", padx=10)
 
         self.lib_tree = ttk.Treeview(root, columns=("path",), show="tree headings")
@@ -1461,6 +1694,7 @@ class App(tk.Tk):
         self.lib_tree.column("path", width=420)
         self.lib_tree.pack(fill="both", expand=True, padx=6, pady=4)
         self.lib_tree.bind("<Double-1>", lambda e: self.read_selected())
+        self.lib_tree.bind("<Button-3>", self._library_menu)
         self.lib_books = []
         self.refresh_library()
 
@@ -1476,6 +1710,97 @@ class App(tk.Tk):
             for ch in book["chapters"]:
                 self.lib_tree.insert(parent, "end", text=ch["name"],
                                      values=(str(ch["path"]),))
+
+    def delete_library_path(self, path):
+        p = Path(path)
+        try:
+            if p.is_dir():
+                shutil.rmtree(p)
+            elif p.exists():
+                p.unlink()
+            self.log(f"已删除：{p}")
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror(APP_TITLE, f"删除失败：{e}")
+            return False
+        self.refresh_library()
+        return True
+
+    def _delete_library_item(self, book, chapter_iid=None):
+        if chapter_iid:
+            name = self.lib_tree.item(chapter_iid, "text")
+            ch = next((c for c in book["chapters"] if c["name"] == name), None)
+            if not ch:
+                return
+            if messagebox.askyesno(APP_TITLE, f"删除章节《{name}》？"):
+                self.delete_library_path(ch["path"])
+        else:
+            if messagebox.askyesno(APP_TITLE, f"删除整本书《{book['name']}》？"):
+                self.delete_library_path(book["path"])
+
+    def _delete_selected_library(self):
+        sel = self.lib_tree.selection()
+        if not sel:
+            return
+        items = []
+        book_paths = set()
+        for iid in sel:
+            parent = self.lib_tree.parent(iid)
+            book = self._book_by_iid(parent or iid)
+            if not book:
+                continue
+            if parent:
+                name = self.lib_tree.item(iid, "text")
+                ch = next((c for c in book["chapters"] if c["name"] == name),
+                          None)
+                if ch:
+                    items.append((book, ch, ch["path"],
+                                  f"{book['name']} / {ch['name']}"))
+            else:
+                items.append((book, None, book["path"], book["name"]))
+                book_paths.add(str(book["path"]))
+        # If a whole book is selected, skip its chapters.
+        items = [x for x in items
+                 if not (x[1] is not None and str(x[0]["path"]) in book_paths)]
+        if not items:
+            return
+        preview = "\n".join(x[3] for x in items[:10])
+        if len(items) > 10:
+            preview += f"\n… 共 {len(items)} 项"
+        if not messagebox.askyesno(APP_TITLE, f"删除选中的 {len(items)} 项？\n\n{preview}"):
+            return
+        errors = []
+        for _book, _ch, path, label in items:
+            try:
+                p = Path(path)
+                if p.is_dir():
+                    shutil.rmtree(p)
+                elif p.exists():
+                    p.unlink()
+            except Exception as e:  # noqa: BLE001
+                errors.append(f"{label}: {e}")
+        self.refresh_library()
+        if errors:
+            messagebox.showerror(APP_TITLE, "部分删除失败：\n" + "\n".join(errors[:8]))
+        else:
+            self.status.set(f"已删除 {len(items)} 项")
+
+    def _library_menu(self, event):
+        iid = self.lib_tree.identify_row(event.y)
+        if not iid:
+            return
+        self.lib_tree.selection_set(iid)
+        parent = self.lib_tree.parent(iid)
+        book = self._book_by_iid(parent or iid)
+        if not book:
+            return
+        menu = tk.Menu(self, tearoff=0)
+        if parent:
+            menu.add_command(label="删除本章",
+                             command=lambda: self._delete_library_item(book, iid))
+        else:
+            menu.add_command(label="删除本书",
+                             command=lambda: self._delete_library_item(book, None))
+        menu.tk_popup(event.x_root, event.y_root)
 
     def _selected_chapter(self):
         sel = self.lib_tree.selection()
@@ -1539,7 +1864,8 @@ class App(tk.Tk):
         return ReaderWindow(self, f"{book['name']} · {ch['name']}",
                             [c["name"] for c in book["chapters"]],
                             source, start_page, on_progress,
-                            on_chapter=lambda idx: self._switch_chapter(book, idx))
+                            on_chapter=lambda idx: self._switch_chapter(book, idx),
+                            on_delete=lambda: self.delete_library_path(book["path"]))
 
     def _switch_chapter(self, book, idx):
         ch = book["chapters"][idx]
@@ -1632,6 +1958,17 @@ class App(tk.Tk):
         self.rate_max = ttk.Entry(row4, width=6)
         self.rate_max.insert(0, str(self.cfg.get("rate_max")))
         self.rate_max.pack(side="left")
+
+        row4b = tk.Frame(root, bg="#f3f4f6")
+        row4b.pack(fill="x", padx=10, pady=6)
+        tk.Label(row4b, text="漫画预加载页数（1-10）：", bg="#f3f4f6").pack(side="left")
+        self.prefetch_var = tk.StringVar(
+            value=str(self.cfg.get("prefetch_pages") or 10))
+        ttk.Combobox(row4b, textvariable=self.prefetch_var, state="readonly",
+                     width=5, values=[str(i) for i in range(1, 11)]).pack(
+            side="left", padx=6)
+        tk.Label(row4b, text="重开漫画窗口生效", bg="#f3f4f6",
+                 fg="#6b7280").pack(side="left", padx=6)
 
         ttk.Button(root, text="保存设置", command=self.save_settings).pack(anchor="w", padx=10, pady=12)
 
@@ -1905,6 +2242,10 @@ class App(tk.Tk):
             self.cfg.set("rate_max", float(self.rate_max.get()))
         except ValueError:
             pass
+        try:
+            self.cfg.set("prefetch_pages", max(1, min(10, int(self.prefetch_var.get()))))
+        except (ValueError, AttributeError):
+            pass
         self.cfg.save()
         self.client = self._make_client()
         self.refresh_library()
@@ -1936,11 +2277,13 @@ def format_book_text(info, tid, chapters):
 
 
 class ChapterPicker(tk.Toplevel):
-    def __init__(self, app, title, chapters, on_pick):
+    def __init__(self, app, title, chapters, on_pick, multi=False,
+                 on_multi=None):
         super().__init__(app)
         self.app = app
         self.chapters = chapters
         self.on_pick = on_pick
+        self.on_multi = on_multi
         self.title(title)
         self.geometry("620x640")
         self.configure(bg="#f9fafb")
@@ -1951,8 +2294,9 @@ class ChapterPicker(tk.Toplevel):
         body.pack(fill="both", expand=True, padx=8, pady=6)
         sb = ttk.Scrollbar(body)
         sb.pack(side="right", fill="y")
-        self.listbox = tk.Listbox(body, font=("Microsoft YaHei UI", 10),
-                                  yscrollcommand=sb.set, exportselection=False)
+        self.listbox = tk.Listbox(
+            body, font=("Microsoft YaHei UI", 10), exportselection=False,
+            selectmode="extended" if multi else "browse", yscrollcommand=sb.set)
         sb.config(command=self.listbox.yview)
         self.listbox.pack(fill="both", expand=True)
         for ch in chapters:
@@ -1962,6 +2306,9 @@ class ChapterPicker(tk.Toplevel):
         row = tk.Frame(self, bg="#f9fafb")
         row.pack(fill="x", padx=8, pady=6)
         ttk.Button(row, text="打开", command=self._open).pack(side="left")
+        if multi and on_multi is not None:
+            ttk.Button(row, text="下载选中章节",
+                       command=self._open_multi).pack(side="left", padx=6)
         ttk.Button(row, text="关闭", command=self.destroy).pack(side="left", padx=6)
         if chapters:
             self.listbox.selection_set(0)
@@ -1973,6 +2320,14 @@ class ChapterPicker(tk.Toplevel):
         ch = self.chapters[sel[0]]
         self.destroy()
         self.on_pick(ch)
+
+    def _open_multi(self):
+        sel = self.listbox.curselection()
+        if not sel or self.on_multi is None:
+            return
+        picked = [self.chapters[i] for i in sel]
+        self.destroy()
+        self.on_multi(picked)
 
 
 class TextWindow(tk.Toplevel):
@@ -2425,11 +2780,113 @@ class LazyOnlineSource:
         return self._load().get(index)
 
 
+class DownloadManager(tk.Toplevel):
+    """Download tasks with progress and cancel."""
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.app = app
+        self.tasks = {}
+        self.title("下载管理")
+        self.geometry("760x420")
+        bar = tk.Frame(self, bg="#f3f4f6")
+        bar.pack(fill="x", padx=6, pady=6)
+        ttk.Button(bar, text="取消选中", command=self.cancel_selected).pack(side="left")
+        ttk.Button(bar, text="重试失败页",
+                   command=self.retry_selected).pack(side="left", padx=6)
+        ttk.Button(bar, text="关闭", command=self.withdraw).pack(side="left", padx=6)
+        tk.Label(bar, text="取消后当前图片下载完就会停止", bg="#f3f4f6",
+                 fg="#6b7280").pack(side="left", padx=10)
+        self.tree = ttk.Treeview(self, columns=("progress", "status"),
+                                 show="tree headings")
+        self.tree.heading("#0", text="任务")
+        self.tree.heading("progress", text="进度")
+        self.tree.heading("status", text="状态")
+        self.tree.column("#0", width=420)
+        self.tree.column("progress", width=90, anchor="center")
+        self.tree.column("status", width=180)
+        self.tree.pack(fill="both", expand=True, padx=6, pady=4)
+        self.protocol("WM_DELETE_WINDOW", self.withdraw)
+        self.after(500, self._tick)
+
+    def add(self, name, total=0):
+        tid = str(time.time_ns())
+        self.tasks[tid] = {
+            "id": tid, "name": name, "done": 0, "total": total,
+            "status": "等待", "stop": threading.Event(),
+            "failed": [], "retry": None,
+        }
+        self.tree.insert("", "end", iid=tid, text=name, values=("0%", "等待"))
+        return self.tasks[tid]
+
+    def update(self, tid, done, total, status=None):
+        def ui():
+            task = self.tasks.get(tid)
+            if not task:
+                return
+            task["done"] = done
+            task["total"] = total or task["total"]
+            if status:
+                task["status"] = status
+            if self.tree.exists(tid):
+                pct = (done * 100 // task["total"]) if task["total"] else 0
+                self.tree.item(tid, values=(f"{pct}%", task["status"]))
+        self.app.post(ui)
+
+    def finish(self, tid, status):
+        def ui():
+            task = self.tasks.get(tid)
+            if not task:
+                return
+            task["status"] = status
+            if self.tree.exists(tid):
+                pct = 100 if status == "完成" else task["done"] * 100 // (task["total"] or 1)
+                self.tree.item(tid, values=(f"{pct}%", status))
+        self.app.post(ui)
+
+    def set_failed(self, tid, failed, retry=None):
+        def ui():
+            task = self.tasks.get(tid)
+            if not task:
+                return
+            task["failed"] = list(failed)
+            task["retry"] = retry
+            pages = "、".join(str(x[2]) for x in failed[:20])
+            task["status"] = f"失败 {len(failed)} 页：{pages}"
+            if self.tree.exists(tid):
+                self.tree.item(tid, values=("...", task["status"]))
+        self.app.post(ui)
+
+    def retry_selected(self):
+        sel = self.tree.selection()
+        if not sel:
+            return
+        task = self.tasks.get(sel[0])
+        if task and task.get("retry"):
+            self.tree.item(sel[0], values=("...", "重试中..."))
+            threading.Thread(target=task["retry"], daemon=True).start()
+
+    def cancel_selected(self):
+        for iid in self.tree.selection():
+            task = self.tasks.get(iid)
+            if task:
+                task["stop"].set()
+                self.tree.item(iid, values=("...", "取消中"))
+
+    def _tick(self):
+        for tid, task in self.tasks.items():
+            if self.tree.exists(tid) and task["status"] in ("等待", "下载中"):
+                pct = (task["done"] * 100 // task["total"]) if task["total"] else 0
+                self.tree.item(tid, values=(f"{pct}%", task["status"]))
+        self.after(500, self._tick)
+
+
 class ReaderWindow(tk.Toplevel):
     FIT_MODES = ("适应宽度", "适应高度", "原始大小")
 
     def __init__(self, app, title, chapters, source, start_page=0,
-                 on_progress=None, on_chapter=None, tid=None):
+                 on_progress=None, on_chapter=None, tid=None,
+                 on_delete=None):
         super().__init__(app)
         self.app = app
         self.title(title)
@@ -2441,6 +2898,7 @@ class ReaderWindow(tk.Toplevel):
         self.tid = tid
         self.on_progress = on_progress
         self.on_chapter = on_chapter
+        self.on_delete = on_delete
         self.index = 0
         self.image = None
         self.photo = None
@@ -2448,6 +2906,15 @@ class ReaderWindow(tk.Toplevel):
         self.zoom = 1.0
         self._loading = False
         self._cache = {}
+        self._prefetch_q = queue.Queue()
+        self._prefetch_seen = set()
+        self._prefetch_gen = 0
+        cfg = getattr(self.app, "cfg", None)
+        try:
+            self.prefetch_count = max(1, min(10, int(cfg.get("prefetch_pages") or 10)))
+        except Exception:
+            self.prefetch_count = 10
+        threading.Thread(target=self._prefetch_worker, daemon=True).start()
 
         self._build()
         self.bind("<Left>", lambda e: self.prev_page())
@@ -2496,6 +2963,9 @@ class ReaderWindow(tk.Toplevel):
         ttk.Button(bar, text="－", width=3, command=lambda: self.zoom_by(1 / 1.15)).pack(side="left", padx=(8, 0))
         ttk.Button(bar, text="＋", width=3, command=lambda: self.zoom_by(1.15)).pack(side="left")
         ttk.Button(bar, text="1:1", width=4, command=self.reset_zoom).pack(side="left")
+        if self.on_delete is not None:
+            ttk.Button(bar, text="删除本书",
+                       command=self._delete_book).pack(side="right", padx=4)
 
         if self.tid:
             self.mode_var = tk.StringVar(value="漫画")
@@ -2520,6 +2990,18 @@ class ReaderWindow(tk.Toplevel):
         self.canvas.bind("<Button-1>", lambda e: self.next_page() if e.x > self.canvas.winfo_width() / 2 else self.prev_page())
         self.canvas.bind("<Button-3>", lambda e: self.prev_page())
         self.canvas.bind("<MouseWheel>", self._on_wheel)
+
+    def _delete_book(self):
+        if self.on_delete is None:
+            return
+        if not messagebox.askyesno(APP_TITLE, "从书库删除这本书？"):
+            return
+        try:
+            self.on_delete()
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror(APP_TITLE, f"删除失败：{e}")
+            return
+        self.destroy()
 
     def _on_wheel(self, event):
         if event.state & 0x0004:  # ctrl
@@ -2551,7 +3033,7 @@ class ReaderWindow(tk.Toplevel):
         self.load_page(self.index)
         if self.on_progress:
             self.on_progress(self.index)
-        self.prefetch(self.index + 1)
+        self.prefetch_range(self.index + 1, self.prefetch_count)
 
     def update_label(self):
         self.page_label.configure(text=f"{self.index + 1} / {len(self.source)}")
@@ -2575,6 +3057,14 @@ class ReaderWindow(tk.Toplevel):
             return
         self.chapter_index = idx
         self._cache.clear()
+        self._prefetch_gen += 1
+        self._prefetch_seen.clear()
+        try:
+            while True:
+                self._prefetch_q.get_nowait()
+                self._prefetch_q.task_done()
+        except queue.Empty:
+            pass
         self.goto(0)
 
     def switch_recognition(self):
@@ -2651,17 +3141,31 @@ class ReaderWindow(tk.Toplevel):
 
         self.app.submit(work, on_ok=ok, on_err=err)
 
-    def prefetch(self, index):
-        if index >= len(self.source) or index in self._cache:
-            return
-
-        def work():
+    def _prefetch_worker(self):
+        while True:
+            gen, index = self._prefetch_q.get()
             try:
-                self._cache[index] = self.source.get(index)
+                if gen != self._prefetch_gen:
+                    continue
+                if index in self._cache or index < 0 or index >= len(self.source):
+                    continue
+                data = self.source.get(index)
+                if self.winfo_exists():
+                    self._cache[index] = data
             except Exception:
                 pass
+            finally:
+                self._prefetch_q.task_done()
 
-        threading.Thread(target=work, daemon=True).start()
+    def prefetch_range(self, start, count=10):
+        gen = self._prefetch_gen
+        for index in range(start, start + count):
+            if index < 0 or index >= len(self.source):
+                continue
+            if index in self._cache or index in self._prefetch_seen:
+                continue
+            self._prefetch_seen.add(index)
+            self._prefetch_q.put((gen, index))
 
     def _show(self, data):
         try:

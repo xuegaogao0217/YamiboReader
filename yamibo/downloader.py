@@ -20,7 +20,8 @@ def safe_name(name: str, fallback: str = "untitled") -> str:
 
 
 def download_images(client: Client, images, dest: Path, rate_min=2.0,
-                    rate_max=4.0, progress_cb=None, stop_flag=None):
+                    rate_max=4.0, progress_cb=None, stop_flag=None,
+                    referer=None):
     dest.mkdir(parents=True, exist_ok=True)
     total = len(images)
     failed = []
@@ -33,7 +34,10 @@ def download_images(client: Client, images, dest: Path, rate_min=2.0,
         ok = False
         for attempt in range(3):
             try:
-                data = client.get_bytes(url, referer=api.BASE + "/")
+                if referer:
+                    data = client.get_bytes(url, referer=referer)
+                else:
+                    data = client.get_bytes(url)
                 if data and len(data) > 256:
                     filename.write_bytes(data)
                     ok = True
@@ -41,7 +45,7 @@ def download_images(client: Client, images, dest: Path, rate_min=2.0,
             except Exception:
                 time.sleep(3 + attempt * 2)
         if not ok:
-            failed.append((url, str(filename)))
+            failed.append((i, url, str(filename)))
         time.sleep(random.uniform(rate_min, rate_max))
     if progress_cb:
         progress_cb(total, total, f"完成 {total - len(failed)}/{total}")
@@ -67,17 +71,21 @@ def download_single(client: Client, tid: str, root: Path, pack_cbz=True,
         raise ValueError("这个帖子没有图片（可能需要登录或不是漫画帖）")
     folder = root / safe_name(subject)
     ok, failed = download_images(
-        client, images, folder, rate[0], rate[1], progress_cb, stop_flag
+        client, images, folder, rate[0], rate[1], progress_cb, stop_flag,
+        referer=api.BASE + "/"
     )
     cbz = None
-    if ok and pack_cbz:
+    # If some pages failed, keep the image folder so they can be retried;
+    # pack/delete only after a complete download.
+    if ok and pack_cbz and not failed:
         cbz = root / (safe_name(subject) + ".cbz")
         pack_cbz(folder, cbz)
         if not keep_images:
             for f in folder.iterdir():
                 f.unlink()
             folder.rmdir()
-    return {"subject": subject, "folder": folder, "cbz": cbz, "failed": failed}
+    return {"subject": subject, "folder": folder, "cbz": cbz,
+            "failed": failed, "cancelled": not ok}
 
 
 def download_chapter(client: Client, tid: str, series: str, chapter: str,
