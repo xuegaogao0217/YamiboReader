@@ -1,0 +1,107 @@
+"""In-app updater: check manifest, download zip, replace on exit."""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+import zipfile
+from pathlib import Path
+
+DETACHED_PROCESS = 0x00000008
+CREATE_NEW_PROCESS_GROUP = 0x00000200
+
+
+def parse_version(text: str):
+    parts = []
+    for p in str(text).strip().lstrip("vV").split("."):
+        try:
+            parts.append(int(p))
+        except ValueError:
+            parts.append(0)
+    return tuple(parts)
+
+
+def is_newer(remote: str, current: str) -> bool:
+    return parse_version(remote) > parse_version(current)
+
+
+def fetch_manifest(url: str, timeout: int = 15):
+    if not url.lower().startswith(("http://", "https://")):
+        raise ValueError("更新地址必须是 http/https")
+    with urllib.request.urlopen(url, timeout=timeout) as r:
+        data = json.loads(r.read().decode("utf-8"))
+    if not isinstance(data, dict) or not data.get("version") or not data.get("url"):
+        raise ValueError("version.json 格式不正确")
+    return data
+
+
+def download(url: str, timeout: int = 60):
+    if not url.lower().startswith(("http://", "https://")):
+        raise ValueError("下载地址必须是 http/https")
+    fd, path = tempfile.mkstemp(prefix="yamibo-update-", suffix=".zip")
+    os.close(fd)
+    with urllib.request.urlopen(url, timeout=timeout) as r, open(path, "wb") as f:
+        while True:
+            chunk = r.read(65536)
+            if not chunk:
+                break
+            f.write(chunk)
+    return path
+
+
+def _find_root(tmp: Path):
+    if (tmp / "YamiboReader.exe").exists():
+        return tmp
+    entries = list(tmp.iterdir())
+    if len(entries) == 1 and entries[0].is_dir():
+        child = entries[0]
+        if (child / "YamiboReader.exe").exists():
+            return child
+    return None
+
+
+def check_zip(path: str):
+    with zipfile.ZipFile(path) as z:
+        names = z.namelist()
+    if not any(n.endswith("YamiboReader.exe") for n in names):
+        raise ValueError("更新包缺少 YamiboReader.exe")
+    return True
+
+
+def apply_update(zip_path: str, app_dir: str = None, wait_seconds: int = 4):
+    """Extract update and launch a detached script that replaces files and restarts."""
+    if app_dir is None:
+        app_dir = str(Path(sys.executable).resolve().parent
+                      if getattr(sys, "frozen", False)
+                      else Path(__file__).resolve().parent.parent)
+    tmp = Path(tempfile.mkdtemp(prefix="yamibo-update-"))
+    with zipfile.ZipFile(zip_path) as z:
+        z.extractall(tmp)
+    root = _find_root(tmp)
+    if root is None:
+        raise ValueError("更新包里找不到 YamiboReader.exe")
+    exe = Path(app_dir) / "YamiboReader.exe"
+    bat = Path(tempfile.gettempdir()) / "yamibo-update.bat"
+    script = f"""@echo off
+setlocal
+:wait
+tasklist /FI "IMAGENAME eq YamiboReader.exe" 2>nul | find /I "YamiboReader.exe" >nul
+if not errorlevel 1 (
+  ping 127.0.0.1 -n 2 >nul
+  goto wait
+)
+robocopy "{root}" "{app_dir}" /E /COPYALL /R:1 /W:1 >nul
+start "" "{exe}"
+rmdir /s /q "{root}"
+del "%~f0"
+"""
+    bat.write_text(script, encoding="mbcs")
+    subprocess.Popen(
+        ["cmd", "/c", str(bat)],
+        creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+        close_fds=True,
+    )
+    return str(bat)

@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# PyInstaller / build
+build/
+dist/
+*.spec
+vendor/
+pyi-cache/
+runtime/
+test_build/
+release_local/
+release_share/
+
+# local test data
+test-appdata/
+upd-test/
+fakeapp/
+tmp/
+
+# personal data / logs
+config.json
+history.json
+bookshelf.json
+cookie*.txt
+*.log
+
+# release packages
+*.zip
