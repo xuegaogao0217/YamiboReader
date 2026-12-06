@@ -1,5 +1,5 @@
 {
-  "version": "1.2.28",
-  "url": "https://github.com/xuegaogao0217/YamiboReader/releases/download/v1.2.28/YamiboReader-v1.2.28-win64-local.zip",
-  "notes": "设置页可滚动；更新地址默认 GitHub API"
+  "version": "1.2.30",
+  "url": "https://github.com/xuegaogao0217/YamiboReader/releases/download/v1.2.30/YamiboReader-v1.2.30-win64-local.zip",
+  "notes": "默认 GitHub API 更新；旧 raw 地址自动迁移；下载进度条 + 断点续传"
 }
