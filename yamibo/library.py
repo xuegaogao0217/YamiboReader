@@ -57,6 +57,9 @@ def scan_library(root: Path, max_depth: int = 4):
 
     for entry in sorted(root.iterdir(), key=lambda p: natural_key(p.name)):
         if entry.is_dir():
+            if (entry.name in ("_internal", "__pycache__", "assets")
+                    or entry.name.startswith(("_backup", "YamiboReader-"))):
+                continue
             visit(entry, 0)
         elif entry.is_file() and entry.suffix.lower() == ".cbz":
             books.append({

@@ -29,6 +29,7 @@ DEFAULT_CONFIG = {
     "manga_prev_key": "Control-Left",
     "manga_next_key": "Control-Right",
     "prefetch_pages": 10,
+    "image_align": "居中",
     "update_url": DEFAULT_UPDATE_URL,
 }
 

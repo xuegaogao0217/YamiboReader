@@ -21,7 +21,7 @@ from .library import LocalSource, OnlineSource, scan_library
 from .net import Client
 
 APP_TITLE = "百合会漫画阅读器"
-APP_VERSION = "1.2.32"
+APP_VERSION = "1.2.33"
 FONT = ("Microsoft YaHei UI", 10)
 
 
@@ -604,11 +604,12 @@ class App(tk.Tk):
             self.status.set(f"{len(chapters)} 个章节")
             ChapterPicker(self, title, chapters,
                           on_pick=lambda ch: self.open_mdx_chapter(
-                              title, ch, manga_id=manga_id))
+                              title, ch, manga_id=manga_id, chapters=chapters))
 
         self.submit(work, on_ok=ok, on_err=self._on_net_err)
 
-    def open_mdx_chapter(self, title, chapter, start_page=0, manga_id=None):
+    def open_mdx_chapter(self, title, chapter, start_page=0, manga_id=None,
+                         chapters=None):
         cid = chapter.get("id")
         if not cid:
             return
@@ -629,19 +630,35 @@ class App(tk.Tk):
                 history.upsert({
                     "key": key, "type": "mdx", "title": title,
                     "subtitle": label, "chapter_id": cid, "label": label,
-                    "page": page, "total": total,
+                    "page": page, "total": total, "manga_id": manga_id,
                 })
                 self._shelf_progress("MangaDex（测试）", manga_id, label, cid, page, total)
 
             history.upsert({
                 "key": key, "type": "mdx", "title": title,
                 "subtitle": label, "chapter_id": cid, "label": label,
-                "page": start_page, "total": total,
+                "page": start_page, "total": total, "manga_id": manga_id,
             })
             self._shelf_progress("MangaDex（测试）", manga_id, label, cid, start_page, total)
             source = OnlineSource(self.mdx_client, urls)
-            ReaderWindow(self, f"{title} · {label}", [label], source,
-                         start_page, on_progress)
+            if chapters:
+                labels = [c["label"] for c in chapters]
+                cid0 = chapter.get("id")
+                start_idx = next(
+                    (i for i, c in enumerate(chapters) if c["id"] == cid0), 0)
+
+                def on_chapter(idx):
+                    return LazyOnlineSource(
+                        self.mdx_client,
+                        lambda: mangadex.pages(
+                            self.mdx_client, chapters[idx]["id"]))
+
+                ReaderWindow(self, f"{title} · {label}", labels, source,
+                             start_page, on_progress, on_chapter=on_chapter,
+                             start_chapter=start_idx)
+            else:
+                ReaderWindow(self, f"{title} · {label}", [label], source,
+                             start_page, on_progress)
             self.status.set("已打开 MangaDex")
 
         self.submit(work, on_ok=ok, on_err=self._on_net_err)
@@ -993,11 +1010,13 @@ class App(tk.Tk):
             self.status.set(f"{name}：{len(chapters)} 个章节")
             ChapterPicker(self, title, chapters,
                           on_pick=lambda ch: self.open_other_chapter(
-                              name, title, ch["label"], ch["id"], manga_id=manga_id))
+                              name, title, ch["label"], ch["id"],
+                              manga_id=manga_id, chapters=chapters))
 
         self.submit(work, on_ok=ok, on_err=self._on_net_err)
 
-    def open_other_chapter(self, name, title, label, chapter_id, start_page=0, manga_id=None):
+    def open_other_chapter(self, name, title, label, chapter_id, start_page=0,
+                           manga_id=None, chapters=None):
         src = self._other_src(name)
         self.status.set(f"加载 {name} 图片...")
         if not manga_id and "|" in str(chapter_id):
@@ -1021,6 +1040,7 @@ class App(tk.Tk):
                     "key": key, "type": "other", "source": name,
                     "title": title, "subtitle": label, "label": label,
                     "chapter_id": chapter_id, "page": page, "total": total,
+                    "manga_id": manga_id,
                 })
                 self._shelf_progress(name, manga_id, label, chapter_id, page, total)
 
@@ -1028,11 +1048,26 @@ class App(tk.Tk):
                 "key": key, "type": "other", "source": name,
                 "title": title, "subtitle": label, "label": label,
                 "chapter_id": chapter_id, "page": start_page, "total": total,
+                "manga_id": manga_id,
             })
             self._shelf_progress(name, manga_id, label, chapter_id, start_page, total)
             source = OnlineSource(src.client, urls, referer=referer or None)
-            ReaderWindow(self, f"{title} · {label}", [label], source,
-                         start_page, on_progress)
+            if chapters:
+                labels = [c["label"] for c in chapters]
+                start_idx = next(
+                    (i for i, c in enumerate(chapters) if c["id"] == chapter_id), 0)
+
+                def on_chapter(idx):
+                    ch = chapters[idx]
+                    return LazyOnlineSource(
+                        src.client, lambda: src.pages(ch["id"]))
+
+                ReaderWindow(self, f"{title} · {label}", labels, source,
+                             start_page, on_progress, on_chapter=on_chapter,
+                             start_chapter=start_idx)
+            else:
+                ReaderWindow(self, f"{title} · {label}", [label], source,
+                             start_page, on_progress)
             self.status.set(f"已打开 {name}")
 
         self.submit(work, on_ok=ok, on_err=self._on_net_err)
@@ -1403,15 +1438,39 @@ class App(tk.Tk):
         if resume and entry.get("last_chapter_id"):
             page = int(entry.get("last_page", 0))
             label = entry.get("last_label") or ""
+            mid = entry.get("id")
+            cid = entry["last_chapter_id"]
+
             if source.startswith("MangaDex"):
-                self.open_mdx_chapter(
-                    entry.get("title", ""),
-                    {"id": entry["last_chapter_id"], "label": label},
-                    page, manga_id=entry.get("id"))
+                def single():
+                    self.open_mdx_chapter(
+                        entry.get("title", ""), {"id": cid, "label": label},
+                        page, manga_id=mid)
+
+                def work():
+                    return mangadex.chapters(self.mdx_client, mid)
+
+                def ok(chapters):
+                    self.open_mdx_chapter(
+                        entry.get("title", ""), {"id": cid, "label": label},
+                        page, manga_id=mid, chapters=chapters)
+
+                self.submit(work, on_ok=ok, on_err=lambda e: single())
             else:
-                self.open_other_chapter(
-                    source, entry.get("title", ""), label,
-                    entry["last_chapter_id"], page, manga_id=entry.get("id"))
+                def single():
+                    self.open_other_chapter(
+                        source, entry.get("title", ""), label, cid, page,
+                        manga_id=mid)
+
+                def work():
+                    return self._other_src(source).chapters(mid)
+
+                def ok(chapters):
+                    self.open_other_chapter(
+                        source, entry.get("title", ""), label, cid, page,
+                        manga_id=mid, chapters=chapters)
+
+                self.submit(work, on_ok=ok, on_err=lambda e: single())
             return
         self._open_result(entry.get("id"), entry.get("title", ""))
 
@@ -1529,20 +1588,53 @@ class App(tk.Tk):
             return
         it = self.history_items[idx]
         if it.get("type") == "other":
-            self.open_other_chapter(
-                it.get("source") or "Komiic",
-                it.get("title", ""),
-                it.get("label") or it.get("subtitle", ""),
-                it.get("chapter_id"),
-                int(it.get("page", 0)),
-            )
+            name = it.get("source") or "Komiic"
+            label = it.get("label") or it.get("subtitle", "")
+            cid = it.get("chapter_id")
+            page = int(it.get("page", 0))
+            mid = it.get("manga_id") or (str(cid).split("|", 1)[0]
+                                         if "|" in str(cid) else "")
+
+            def single():
+                self.open_other_chapter(name, it.get("title", ""), label,
+                                        cid, page)
+
+            if mid:
+                def work():
+                    return self._other_src(name).chapters(mid)
+
+                def ok(chapters):
+                    self.open_other_chapter(
+                        name, it.get("title", ""), label, cid, page,
+                        manga_id=mid, chapters=chapters)
+
+                self.submit(work, on_ok=ok, on_err=lambda e: single())
+            else:
+                single()
             return
         if it.get("type") == "mdx":
-            self.open_mdx_chapter(
-                it.get("title", ""),
-                {"id": it.get("chapter_id"), "label": it.get("label") or it.get("subtitle", "")},
-                int(it.get("page", 0)),
-            )
+            label = it.get("label") or it.get("subtitle", "")
+            cid = it.get("chapter_id")
+            page = int(it.get("page", 0))
+            mid = it.get("manga_id")
+
+            def single():
+                self.open_mdx_chapter(
+                    it.get("title", ""), {"id": cid, "label": label},
+                    page, manga_id=mid)
+
+            if mid:
+                def work():
+                    return mangadex.chapters(self.mdx_client, mid)
+
+                def ok(chapters):
+                    self.open_mdx_chapter(
+                        it.get("title", ""), {"id": cid, "label": label},
+                        page, manga_id=mid, chapters=chapters)
+
+                self.submit(work, on_ok=ok, on_err=lambda e: single())
+            else:
+                single()
             return
         if it.get("type") in ("online", "novel"):
             self.open_online(it.get("tid"), it.get("title", ""), int(it.get("page", 0)))
@@ -2774,7 +2866,12 @@ class LazyOnlineSource:
 
     def _load(self):
         if self._src is None:
-            self._src = OnlineSource(self.client, self.loader() or [])
+            res = self.loader() or []
+            if isinstance(res, tuple):
+                urls, referer = res
+            else:
+                urls, referer = res, None
+            self._src = OnlineSource(self.client, urls, referer=referer)
         return self._src
 
     def __len__(self):
@@ -2890,7 +2987,7 @@ class ReaderWindow(tk.Toplevel):
 
     def __init__(self, app, title, chapters, source, start_page=0,
                  on_progress=None, on_chapter=None, tid=None,
-                 on_delete=None):
+                 on_delete=None, start_chapter=0):
         super().__init__(app)
         self.app = app
         self.title(title)
@@ -2903,10 +3000,15 @@ class ReaderWindow(tk.Toplevel):
         self.on_progress = on_progress
         self.on_chapter = on_chapter
         self.on_delete = on_delete
+        self.start_chapter = start_chapter
         self.index = 0
         self.image = None
         self.photo = None
         self.fit_mode = "适应宽度"
+        cfg = getattr(self.app, "cfg", None)
+        self.align_mode = (cfg.get("image_align") if cfg else None) or "居中"
+        if self.align_mode not in ("顶部", "居中", "底部"):
+            self.align_mode = "居中"
         self.zoom = 1.0
         self._loading = False
         self._cache = {}
@@ -2921,6 +3023,12 @@ class ReaderWindow(tk.Toplevel):
         threading.Thread(target=self._prefetch_worker, daemon=True).start()
 
         self._build()
+        if self.start_chapter and hasattr(self, "chapter_box"):
+            try:
+                self.chapter_box.current(self.start_chapter)
+                self.chapter_index = self.start_chapter
+            except Exception:
+                pass
         self.bind("<Left>", lambda e: self.prev_page())
         self.bind("<Right>", lambda e: self.next_page())
         self.bind("<a>", lambda e: self.prev_page())
@@ -2964,6 +3072,13 @@ class ReaderWindow(tk.Toplevel):
         self.fit_box.set(self.fit_mode)
         self.fit_box.bind("<<ComboboxSelected>>", lambda e: self.set_fit(self.fit_box.get()))
         self.fit_box.pack(side="left", padx=(14, 0))
+        ttk.Label(bar, text="对齐").pack(side="left", padx=(10, 2))
+        self.align_box = ttk.Combobox(bar, values=["顶部", "居中", "底部"],
+                                      width=5, state="readonly")
+        self.align_box.set(self.align_mode)
+        self.align_box.bind("<<ComboboxSelected>>",
+                            lambda e: self.set_align(self.align_box.get()))
+        self.align_box.pack(side="left")
         ttk.Button(bar, text="－", width=3, command=lambda: self.zoom_by(1 / 1.15)).pack(side="left", padx=(8, 0))
         ttk.Button(bar, text="＋", width=3, command=lambda: self.zoom_by(1.15)).pack(side="left")
         ttk.Button(bar, text="1:1", width=4, command=self.reset_zoom).pack(side="left")
@@ -3200,9 +3315,26 @@ class ReaderWindow(tk.Toplevel):
         self.photo = ImageTk.PhotoImage(img)
         self.canvas.delete("all")
         x = max(0, (cw - w) // 2)
-        self.canvas.create_image(x, 0, anchor="nw", image=self.photo)
-        self.canvas.configure(scrollregion=(0, 0, max(w, cw), max(h, ch)))
+        if self.align_mode == "居中":
+            y = max(0, (ch - h) // 2)
+        elif self.align_mode == "底部":
+            y = max(0, ch - h)
+        else:
+            y = 0
+        self.canvas.create_image(x, y, anchor="nw", image=self.photo)
+        self.canvas.configure(scrollregion=(0, 0, max(w, cw), max(ch, y + h)))
         self.canvas.yview_moveto(0)
+
+    def set_align(self, mode):
+        if mode:
+            self.align_mode = mode
+            if hasattr(self, "align_box"):
+                self.align_box.set(mode)
+            cfg = getattr(self.app, "cfg", None)
+            if cfg:
+                cfg.set("image_align", mode)
+                cfg.save()
+            self.render()
 
     def set_fit(self, mode):
         if mode:
