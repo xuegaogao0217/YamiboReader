@@ -1,5 +1,5 @@
 {
-  "version": "1.2.33",
-  "url": "https://github.com/xuegaogao0217/YamiboReader/releases/download/v1.2.33/YamiboReader-v1.2.33-win64-local.zip",
-  "notes": "其他源章节选择/目录、图片对齐顶部/居中/底部、书架历史续读章节"
+  "version": "1.2.34",
+  "url": "https://github.com/xuegaogao0217/YamiboReader/releases/download/v1.2.34/YamiboReader-v1.2.34-win64-local.zip",
+  "notes": "书架续读加载章节；换章后历史/书架同步更新"
 }
