@@ -625,14 +625,20 @@ class App(tk.Tk):
                 return
             total = len(urls)
             key = "mdx:" + str(cid)
+            state = {"label": label, "chapter_id": cid,
+                     "total": total, "key": key}
 
             def on_progress(page):
+                cur = state
                 history.upsert({
-                    "key": key, "type": "mdx", "title": title,
-                    "subtitle": label, "chapter_id": cid, "label": label,
-                    "page": page, "total": total, "manga_id": manga_id,
+                    "key": cur["key"], "type": "mdx", "title": title,
+                    "subtitle": cur["label"], "chapter_id": cur["chapter_id"],
+                    "label": cur["label"], "page": page,
+                    "total": cur["total"], "manga_id": manga_id,
                 })
-                self._shelf_progress("MangaDex（测试）", manga_id, label, cid, page, total)
+                self._shelf_progress("MangaDex（测试）", manga_id,
+                                     cur["label"], cur["chapter_id"],
+                                     page, cur["total"])
 
             history.upsert({
                 "key": key, "type": "mdx", "title": title,
@@ -648,10 +654,19 @@ class App(tk.Tk):
                     (i for i, c in enumerate(chapters) if c["id"] == cid0), 0)
 
                 def on_chapter(idx):
-                    return LazyOnlineSource(
-                        self.mdx_client,
-                        lambda: mangadex.pages(
-                            self.mdx_client, chapters[idx]["id"]))
+                    ch = chapters[idx]
+                    urls2 = mangadex.pages(self.mdx_client, ch["id"])
+                    state.update(label=ch["label"], chapter_id=ch["id"],
+                                 total=len(urls2), key="mdx:" + str(ch["id"]))
+                    history.upsert({
+                        "key": state["key"], "type": "mdx", "title": title,
+                        "subtitle": ch["label"], "chapter_id": ch["id"],
+                        "label": ch["label"], "page": 0,
+                        "total": len(urls2), "manga_id": manga_id,
+                    })
+                    self._shelf_progress("MangaDex（测试）", manga_id,
+                                         ch["label"], ch["id"], 0, len(urls2))
+                    return OnlineSource(self.mdx_client, urls2)
 
                 ReaderWindow(self, f"{title} · {label}", labels, source,
                              start_page, on_progress, on_chapter=on_chapter,
@@ -1034,15 +1049,20 @@ class App(tk.Tk):
                 return
             total = len(urls)
             key = f"other:{name}:{chapter_id}"
+            state = {"label": label, "chapter_id": chapter_id,
+                     "total": total, "key": key}
 
             def on_progress(page):
+                cur = state
                 history.upsert({
-                    "key": key, "type": "other", "source": name,
-                    "title": title, "subtitle": label, "label": label,
-                    "chapter_id": chapter_id, "page": page, "total": total,
-                    "manga_id": manga_id,
+                    "key": cur["key"], "type": "other", "source": name,
+                    "title": title, "subtitle": cur["label"],
+                    "label": cur["label"],
+                    "chapter_id": cur["chapter_id"], "page": page,
+                    "total": cur["total"], "manga_id": manga_id,
                 })
-                self._shelf_progress(name, manga_id, label, chapter_id, page, total)
+                self._shelf_progress(name, manga_id, cur["label"],
+                                     cur["chapter_id"], page, cur["total"])
 
             history.upsert({
                 "key": key, "type": "other", "source": name,
@@ -1059,8 +1079,25 @@ class App(tk.Tk):
 
                 def on_chapter(idx):
                     ch = chapters[idx]
-                    return LazyOnlineSource(
-                        src.client, lambda: src.pages(ch["id"]))
+                    res = src.pages(ch["id"])
+                    if isinstance(res, tuple):
+                        urls2, ref2 = res
+                    else:
+                        urls2, ref2 = res, None
+                    state.update(label=ch["label"], chapter_id=ch["id"],
+                                 total=len(urls2),
+                                 key=f"other:{name}:{ch['id']}")
+                    history.upsert({
+                        "key": state["key"], "type": "other", "source": name,
+                        "title": title, "subtitle": ch["label"],
+                        "label": ch["label"], "chapter_id": ch["id"],
+                        "page": 0, "total": len(urls2),
+                        "manga_id": manga_id,
+                    })
+                    self._shelf_progress(name, manga_id, ch["label"],
+                                         ch["id"], 0, len(urls2))
+                    return OnlineSource(src.client, urls2,
+                                        referer=ref2 or None)
 
                 ReaderWindow(self, f"{title} · {label}", labels, source,
                              start_page, on_progress, on_chapter=on_chapter,
@@ -1937,15 +1974,18 @@ class App(tk.Tk):
             if progress.get(key, {}).get("chapter") == ch["name"]:
                 start_page = int(progress.get(key, {}).get("page", 0))
 
+        state = {"ch": ch, "total": len(source)}
+
         def on_progress(page):
+            cur = state["ch"]
             data = load_progress()
-            data[key] = {"chapter": ch["name"], "page": page}
+            data[key] = {"chapter": cur["name"], "page": page}
             save_progress(data)
             history.upsert({
-                "key": f"local:{key}:{ch['name']}", "type": "local",
-                "path": key, "chapter": ch["name"],
-                "title": book["name"], "subtitle": ch["name"],
-                "page": page, "total": len(source),
+                "key": f"local:{key}:{cur['name']}", "type": "local",
+                "path": key, "chapter": cur["name"],
+                "title": book["name"], "subtitle": cur["name"],
+                "page": page, "total": state["total"],
             })
 
         history.upsert({
@@ -1954,10 +1994,23 @@ class App(tk.Tk):
             "title": book["name"], "subtitle": ch["name"],
             "page": start_page, "total": len(source),
         })
+
+        def on_chapter(idx):
+            state["ch"] = book["chapters"][idx]
+            src = self._switch_chapter(book, idx)
+            state["total"] = len(src)
+            history.upsert({
+                "key": f"local:{key}:{state['ch']['name']}", "type": "local",
+                "path": key, "chapter": state["ch"]["name"],
+                "title": book["name"], "subtitle": state["ch"]["name"],
+                "page": 0, "total": state["total"],
+            })
+            return src
+
         return ReaderWindow(self, f"{book['name']} · {ch['name']}",
                             [c["name"] for c in book["chapters"]],
                             source, start_page, on_progress,
-                            on_chapter=lambda idx: self._switch_chapter(book, idx),
+                            on_chapter=on_chapter,
                             on_delete=lambda: self.delete_library_path(book["path"]))
 
     def _switch_chapter(self, book, idx):
