@@ -247,21 +247,38 @@ class ManHuaGuiSource:
 
     def chapters(self, comic_id: str):
         html = self._get(f"{BASE}/comic/{comic_id}/")
-        chapters = []
-        seen = set()
-        for m in re.finditer(
-            r'href="/comic/' + re.escape(comic_id) + r'/(\d+)\.html"[^>]*title="([^"]*)"',
-            html,
-        ):
-            ep = m.group(1)
-            if ep in seen:
-                continue
-            seen.add(ep)
-            chapters.append({
-                "id": f"{comic_id}|{ep}",
-                "label": m.group(2).strip() or f"章节 {ep}",
-            })
-        chapters.reverse()
+        sources = [html]
+        # 漫画柜会把成人作品的完整章节列表压缩在 __VIEWSTATE 里，
+        # 页面初始只有“开始阅读/最新章节”，需要解压后才能拿到全部章节。
+        vm = re.search(r'id="__VIEWSTATE"\s+value="([^"]*)"', html)
+        if vm:
+            try:
+                decoded = _lz_decompress_b64(vm.group(1))
+                if decoded:
+                    sources.append(decoded)
+            except Exception:
+                pass
+        found = {}
+        pattern = (r'href="/comic/' + re.escape(comic_id)
+                   + r'/(\d+)\.html"[^>]*title="([^"]*)"')
+        for source in sources:
+            for m in re.finditer(pattern, source):
+                ep = m.group(1)
+                label = html_lib.unescape(m.group(2)).strip()
+                if ep not in found or (label and not found[ep]):
+                    found[ep] = label
+        chapters = [{
+            "id": f"{comic_id}|{ep}",
+            "label": label or f"章节 {ep}",
+        } for ep, label in found.items()]
+
+        def sort_key(ch):
+            m = re.search(r"(\d+(?:\.\d+)?)", ch["label"])
+            if m:
+                return (0, float(m.group(1)), ch["label"])
+            return (1, 0.0, ch["label"])
+
+        chapters.sort(key=sort_key)
         return chapters
 
     def explore(self, section: str = "最近更新"):
