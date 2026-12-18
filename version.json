@@ -1,5 +1,5 @@
 {
-  "version": "1.2.34",
-  "url": "https://github.com/xuegaogao0217/YamiboReader/releases/download/v1.2.34/YamiboReader-v1.2.34-win64-local.zip",
-  "notes": "书架续读加载章节；换章后历史/书架同步更新"
+  "version": "1.2.35",
+  "url": "https://github.com/xuegaogao0217/YamiboReader/releases/download/v1.2.35/YamiboReader-v1.2.35-win64-local.zip",
+  "notes": "修复漫画柜成人作品只识别1话（解压__VIEWSTATE章节列表）"
 }
