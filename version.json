@@ -1,5 +1,5 @@
 {
-  "version": "1.2.35",
-  "url": "https://github.com/xuegaogao0217/YamiboReader/releases/download/v1.2.35/YamiboReader-v1.2.35-win64-local.zip",
-  "notes": "修复漫画柜成人作品只识别1话（解压__VIEWSTATE章节列表）"
+  "version": "1.2.36",
+  "url": "https://github.com/xuegaogao0217/YamiboReader/releases/download/v1.2.36/YamiboReader-v1.2.36-win64-local.zip",
+  "notes": "修复百合会小说最终话/番外篇未识别"
 }
