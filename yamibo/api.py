@@ -529,7 +529,10 @@ def thread_posts(client: Client, tid: str, max_pages: int = 40):
     return posts
 
 
-CHAPTER_RE = re.compile(r"第\s*[0-9一二三四五六七八九十百千零两]+\s*[話话章回]")
+CHAPTER_RE = re.compile(
+    r"(第\s*[0-9一二三四五六七八九十百千零两]+\s*[話话章回]"
+    r"|最终[话話章回]|终[章回]|尾声|后记|番外)"
+)
 NUM_CHAPTER_RE = re.compile(r"^\s*\d{1,3}\s*[.、．]\s*\S")
 
 
@@ -689,7 +692,12 @@ def decode_text(raw: bytes) -> str:
 
 
 CHAPTER_LINE_RE = re.compile(
-    r"^\s*(第\s*[0-9一二三四五六七八九十百千零两]+\s*[话章回][^\n]*)$", re.M
+    r"^\s*(第\s*[0-9一二三四五六七八九十百千零两]+\s*[话章回][^\n]*"
+    r"|最终[话章回][^\n]*"
+    r"|终[章回][^\n]*"
+    r"|尾声[^\n]*"
+    r"|后记[^\n]*"
+    r"|番外(?:篇)?[^\n]*)$", re.M
 )
 
 
